@@ -85,7 +85,8 @@ def check_all_segments(
 
 def map_seat_ids_to_indices(
     seat_ids: dict[int, list[int]],
-    selected_seat_ids: list[int]
+    selected_seat_ids: list[int],
+    released_reservation_id: int | None = None,
 ) -> dict[int, list[int]]:
 
     selections = {}
@@ -113,12 +114,29 @@ def map_seat_ids_to_indices(
 def find_orphan_violations(
     db: Session,
     event_id: int,
-    selected_seat_ids: list[int]
+    selected_seat_ids: list[int],
+    released_reservation_id: int | None = None,
 ) -> dict[int, list[int]]:
 
     segments, seat_ids, exempt_ids = load_event_segments(
         db, event_id
     )
+
+    if released_reservation_id is not None:
+        proposed, _, _ = load_event_segments(db, event_id, released_reservation_id)
+        selections = map_seat_ids_to_indices(seat_ids, selected_seat_ids)
+        violations = {}
+        for segment_id, statuses in proposed.items():
+            if segment_id in exempt_ids:
+                continue
+            for index in selections.get(segment_id, []):
+                statuses[index] = "LOCKED"
+            new_orphans = set(find_single_available_seats(statuses)) - set(
+                find_single_available_seats(segments[segment_id])
+            )
+            if new_orphans:
+                violations[segment_id] = [seat_ids[segment_id][index] for index in sorted(new_orphans)]
+        return violations
 
     selections = map_seat_ids_to_indices(
         seat_ids, selected_seat_ids

@@ -1,5 +1,7 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.dependencies import (
     require_allowed_origin,
@@ -11,10 +13,10 @@ from app.schemas.reservation import ReservationCreateRequest
 from app.services.reservation_service import (
     create_reservation,
     release_owned_reservation,
+    update_reservation,
 )
-from app.models.reservation import Reservation
+from app.models.reservation import Reservation, ReservationStatus
 from app.models.reservation_item import ReservationItem
-from app.models.event_seat import EventSeat
 
 
 router = APIRouter(tags=["reservations"])
@@ -45,6 +47,7 @@ def create_reservation_endpoint(
             "seat_ids": request.seat_ids,
             "status": reservation.status,
             "expires_at": reservation.expires_at.isoformat(),
+            "total_price_kurus": reservation_total(reservation),
         }
 
         db.commit()
@@ -92,6 +95,25 @@ def create_reservation_endpoint(
         db.rollback()
         raise
 
+@router.get("/events/{event_id}/reservations/current")
+def get_current_reservation(
+    event_id: int,
+    guest: GuestSession = Depends(require_guest_session),
+    db: Session = Depends(get_db),
+):
+    reservation = db.query(Reservation).options(
+        joinedload(Reservation.items).joinedload(ReservationItem.event_seat)
+    ).filter(
+        Reservation.event_id == event_id,
+        Reservation.guest_session_id == guest.id,
+        Reservation.status == ReservationStatus.ACTIVE.value,
+        Reservation.expires_at > datetime.now(timezone.utc),
+    ).one_or_none()
+    if reservation is None:
+        return None
+    return reservation_result(reservation)
+
+
 @router.get("/events/{event_id}/reservations/{reservation_id}")
 def get_reservation_endpoint(
     event_id: int,
@@ -101,6 +123,7 @@ def get_reservation_endpoint(
 ):
     reservation = (
         db.query(Reservation)
+        .options(joinedload(Reservation.items).joinedload(ReservationItem.event_seat))
         .filter(
             Reservation.id == reservation_id,
             Reservation.event_id == event_id,
@@ -115,25 +138,21 @@ def get_reservation_endpoint(
             detail="Reservation not found",
         )
 
-    seat_rows = (
-        db.query(EventSeat.seat_id)
-        .join(
-            ReservationItem,
-            ReservationItem.event_seat_id == EventSeat.id,
-        )
-        .filter(
-            ReservationItem.reservation_id == reservation.id
-        )
-        .order_by(EventSeat.seat_id)
-        .all()
-    )
+    return reservation_result(reservation)
 
+
+def reservation_total(reservation: Reservation) -> int:
+    return sum(item.unit_price_kurus for item in reservation.items)
+
+
+def reservation_result(reservation: Reservation):
     return {
         "id": reservation.id,
         "event_id": reservation.event_id,
-        "seat_ids": [seat_id for (seat_id,) in seat_rows],
+        "seat_ids": sorted(item.event_seat.seat_id for item in reservation.items),
         "status": reservation.status,
         "expires_at": reservation.expires_at.isoformat(),
+        "total_price_kurus": reservation_total(reservation),
     }
 
 @router.delete(
@@ -185,4 +204,36 @@ def delete_reservation_endpoint(
 
     except Exception:
         db.rollback()
+        raise
+
+@router.patch(
+    "/events/{event_id}/reservations/{reservation_id}",
+    dependencies=[Depends(require_allowed_origin)],
+)
+def patch_reservation_endpoint(
+    event_id: int,
+    reservation_id: int,
+    request: ReservationCreateRequest,
+    guest: GuestSession = Depends(require_guest_session),
+    db: Session = Depends(get_db),
+):
+    try:
+        reservation = update_reservation(db, event_id, reservation_id, guest.id, request.seat_ids)
+        result = {
+            "id": reservation.id,
+            "event_id": reservation.event_id,
+            "seat_ids": request.seat_ids,
+            "status": reservation.status,
+            "expires_at": reservation.expires_at.isoformat(),
+            "total_price_kurus": reservation_total(reservation),
+        }
+        db.commit()
+        return result
+    except ValueError as error:
+        db.rollback()
+        message = str(error)
+        if message in {"Event not found", "Reservation not found", "Some seats were not found", "Seat not found in event"}:
+            raise HTTPException(404, message) from error
+        if message in {"Event sales are closed", "Reservation is not active", "Some seats are not available"} or message.startswith("Orphan seat violation:"):
+            raise HTTPException(409, message) from error
         raise

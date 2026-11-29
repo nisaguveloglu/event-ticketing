@@ -11,8 +11,10 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       proxy: {
-        "/seats": backendTarget,
+        "/events": backendTarget,
+        "/guest-sessions": backendTarget,
         "/tickets": backendTarget,
+        "/orders": backendTarget,
         "/ws": {
           target: webSocketTarget,
           ws: true,

@@ -13,6 +13,7 @@ from app.services.reservation_expiration_service import (
     expire_reservation,
 )
 
+# Mutation order: guest when needed, events by ID, reservations, then seats by ID.
 def lock_event_for_reservation(db: Session, event_id: int) -> Event:
     event = (
         db.query(Event)
@@ -58,19 +59,36 @@ def lock_selected_event_seats(
 def validate_no_orphan_seats(
     db: Session,
     event_id: int,
-    seat_ids: list[int]
+    seat_ids: list[int],
+    reservation_id: int | None = None,
 ) -> None:
 
     violations = find_orphan_violations(
         db,
         event_id,
-        seat_ids
+        seat_ids,
+        reservation_id,
     )
 
     if violations:
         raise ValueError(
             f"Orphan seat violation: {violations}"
         )
+
+def lock_guest(db: Session, guest_session_id: int) -> None:
+    guest = (
+        db.query(GuestSession)
+        .filter(GuestSession.id == guest_session_id)
+        .with_for_update()
+        .populate_existing()
+        .one_or_none()
+    )
+
+    if guest is None:
+        raise ValueError("Guest session not found")
+
+    if guest.expires_at <= datetime.now(timezone.utc):
+        raise ValueError("Guest session expired")
 
 def create_reservation(
     db: Session,
@@ -85,19 +103,7 @@ def create_reservation(
     if len(seat_ids) != len(set(seat_ids)):
         raise ValueError("Duplicate seat IDs")
 
-    # Misafir oturumunu kilitle.
-    guest = (
-        db.query(GuestSession)
-        .filter(GuestSession.id == guest_session_id)
-        .with_for_update()
-        .one_or_none()
-    )
-
-    if guest is None:
-        raise ValueError("Guest session not found")
-
-    if guest.expires_at <= datetime.now(timezone.utc):
-        raise ValueError("Guest session expired")
+    lock_guest(db, guest_session_id)
 
     # Kullanıcının mevcut aktif rezervasyonunun etkinliğini bul.
     active_event_id = (
@@ -206,20 +212,7 @@ def release_owned_reservation(
     if event is None:
         raise ValueError("Reservation not found")
 
-    # Rezervasyonun gerçekten bu misafire ait olduğunu doğrula.
-    reservation = (
-        db.query(Reservation)
-        .filter(
-            Reservation.id == reservation_id,
-            Reservation.event_id == event_id,
-            Reservation.guest_session_id == guest_session_id,
-        )
-        .with_for_update()
-        .one_or_none()
-    )
-
-    if reservation is None:
-        raise ValueError("Reservation not found")
+    reservation = lock_owned_reservation(db, event_id, reservation_id, guest_session_id)
 
     # Önceden sonlanmış rezervasyonları değiştirme.
     if reservation.status in (
@@ -236,36 +229,7 @@ def release_owned_reservation(
         expire_reservation(db, reservation.id)
         return reservation
 
-    # Yalnızca bu rezervasyona bağlı koltukları kilitle.
-    seats = (
-        db.query(EventSeat)
-        .filter(
-            EventSeat.event_id == event_id,
-            EventSeat.current_reservation_id == reservation.id,
-        )
-        .order_by(EventSeat.seat_id)
-        .with_for_update()
-        .all()
-    )
-
-    expected_ids = {
-    event_seat_id
-    for (event_seat_id,) in (
-        db.query(ReservationItem.event_seat_id)
-        .filter(
-            ReservationItem.reservation_id == reservation.id
-        )
-        .all()
-    )
-    }
-
-    actual_ids = {seat.id for seat in seats}
-
-    if not expected_ids or expected_ids != actual_ids:
-        raise ValueError("Reservation seat mismatch")
-
-    if any(seat.status != SeatStatus.LOCKED for seat in seats):
-        raise ValueError("Unexpected seat status")
+    seats = lock_reservation_seats(db, reservation)
 
     # Rezervasyonu serbest bırak.
     reservation.status = ReservationStatus.RELEASED.value
@@ -278,4 +242,89 @@ def release_owned_reservation(
 
     db.flush()
 
+    return reservation
+
+def lock_owned_reservation(
+    db: Session, event_id: int, reservation_id: int, guest_session_id: int
+) -> Reservation:
+    reservation = (
+        db.query(Reservation)
+        .filter(
+            Reservation.id == reservation_id,
+            Reservation.event_id == event_id,
+            Reservation.guest_session_id == guest_session_id,
+        )
+        .with_for_update()
+        .one_or_none()
+    )
+
+    if reservation is None:
+        raise ValueError("Reservation not found")
+
+    return reservation
+
+
+def lock_reservation_seats(
+    db: Session, reservation: Reservation, selected_ids: tuple[int, ...] = ()
+) -> list[EventSeat]:
+    seats = (
+        db.query(EventSeat)
+        .filter(
+            EventSeat.event_id == reservation.event_id,
+            (EventSeat.current_reservation_id == reservation.id)
+            | EventSeat.seat_id.in_(selected_ids),
+        )
+        .order_by(EventSeat.seat_id)
+        .with_for_update()
+        .all()
+    )
+    held = [seat for seat in seats if seat.current_reservation_id == reservation.id]
+    expected = {item.event_seat_id for item in reservation.items}
+    if not expected or expected != {seat.id for seat in held}:
+        raise ValueError("Reservation seat mismatch")
+    if any(seat.status != SeatStatus.LOCKED for seat in held):
+        raise ValueError("Unexpected seat status")
+    return seats
+
+
+def update_reservation(
+    db: Session, event_id: int, reservation_id: int,
+    guest_session_id: int, seat_ids: list[int],
+) -> Reservation:
+    event = lock_event_for_reservation(db, event_id)
+    expire_event_reservations(db, event_id)
+    reservation = lock_owned_reservation(db, event_id, reservation_id, guest_session_id)
+    if reservation.status != ReservationStatus.ACTIVE.value or reservation.expires_at <= datetime.now(timezone.utc):
+        raise ValueError("Reservation is not active")
+
+    seats = lock_reservation_seats(db, reservation, tuple(seat_ids))
+    requested = set(seat_ids)
+    selected = [seat for seat in seats if seat.seat_id in requested]
+    if len(selected) != len(requested):
+        raise ValueError("Some seats were not found")
+    if any(
+        seat.status != SeatStatus.AVAILABLE and seat.current_reservation_id != reservation.id
+        for seat in selected
+    ):
+        raise ValueError("Some seats are not available")
+
+    old_items = {item.event_seat_id: item for item in reservation.items}
+    if set(old_items) == {seat.id for seat in selected}:
+        return reservation
+
+    validate_no_orphan_seats(db, event_id, seat_ids, reservation.id)
+    for seat in seats:
+        if seat.seat_id in requested:
+            if seat.id not in old_items:
+                reservation.items.append(ReservationItem(
+                    event_seat_id=seat.id, unit_price_kurus=seat.price_kurus,
+                ))
+                seat.current_reservation_id = reservation.id
+                seat.status = SeatStatus.LOCKED
+        elif seat.id in old_items:
+            reservation.items.remove(old_items[seat.id])
+            seat.current_reservation_id = None
+            seat.status = SeatStatus.AVAILABLE
+    event.version += 1
+    db.flush()
     return reservation

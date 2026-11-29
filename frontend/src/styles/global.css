@@ -70,3 +70,7 @@ h1 { max-width: 650px; font-size: clamp(2.5rem, 7vw, 5.4rem); line-height: 0.96;
   .ticket { grid-template-columns: 1fr; }
   .ticket__qr { width: min(260px, 100%); }
 }
+
+.seat-row__seats--positioned { display: grid; grid-template-columns: repeat(var(--seat-columns), clamp(46px, 7vw, 64px)); }
+.order-delivery, .order-delivery form, .ticket-prices { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 16px; }
+.ticket-prices { padding: 0; list-style: none; }

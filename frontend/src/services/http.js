@@ -5,10 +5,10 @@ async function parseResponse(response) {
     : await response.text();
 
   if (!response.ok) {
-    const message =
-      typeof body === "object" && body?.detail
-        ? body.detail
-        : "The request could not be completed.";
+    const detail = body?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map(({ msg }) => msg).join(" ")
+      : detail || "The request could not be completed.";
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -19,6 +19,7 @@ async function parseResponse(response) {
 
 export async function request(url, options = {}) {
   const response = await fetch(url, {
+    credentials: "include",
     ...options,
     headers: {
       "Content-Type": "application/json",

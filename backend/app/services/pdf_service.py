@@ -2,8 +2,6 @@ import io
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import cv2
-import numpy as np
 from PIL import Image, ImageOps
 from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4
@@ -31,6 +29,9 @@ def _ensure_unicode_font() -> str:
         Path(r"C:\Windows\Fonts\arial.ttf"),
         Path(r"C:\Windows\Fonts\segoeui.ttf"),
         Path(r"C:\Windows\Fonts\tahoma.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Verdana.ttf"),
+        Path("/Library/Fonts/Arial.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     ]
 
@@ -134,6 +135,11 @@ def generate_order_tickets_pdf(db: Session, order_id: int) -> bytes:
 
 
 def _decode_pil_qr_image(pil_img: Image.Image) -> str:
+    # QR decoding is a verification helper; production PDF generation does not
+    # need OpenCV or NumPy installed.
+    import cv2
+    import numpy as np
+
     gray = ImageOps.expand(pil_img.convert("L"), border=24, fill=255)
     base_arr = np.array(gray, dtype=np.uint8)
 

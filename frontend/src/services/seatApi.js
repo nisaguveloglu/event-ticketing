@@ -1,29 +1,38 @@
 import { API_BASE_URL } from "../config";
 import { request } from "./http";
 
-const sessionBody = (sessionId) => JSON.stringify({ session_id: sessionId });
+const eventUrl = (eventId) => `${API_BASE_URL}/events/${eventId}`;
+const reservationUrl = (eventId, id) => `${eventUrl(eventId)}/reservations/${id}`;
 
-export function getSeats() {
-  return request(`${API_BASE_URL}/seats/`);
+let sessionRequest;
+
+export function ensureGuestSession() {
+  sessionRequest ??= request(`${API_BASE_URL}/guest-sessions/current`).catch((error) => {
+    if (error.status !== 401) throw error;
+    return request(`${API_BASE_URL}/guest-sessions`, { method: "POST" });
+  }).finally(() => {
+    sessionRequest = undefined;
+  });
+  return sessionRequest;
 }
 
-export function lockSeat(seatId, sessionId) {
-  return request(`${API_BASE_URL}/seats/${seatId}/lock`, {
-    method: "POST",
-    body: sessionBody(sessionId),
+export const getEvents = () => request(`${API_BASE_URL}/events`);
+export const getSeats = (eventId) => request(`${eventUrl(eventId)}/seats`);
+export const getReservation = (eventId) => request(reservationUrl(eventId, "current"));
+
+export function saveReservation(eventId, id, seatIds) {
+  if (seatIds.length === 0) {
+    return request(reservationUrl(eventId, id), { method: "DELETE" }).then(() => null);
+  }
+  return request(id ? reservationUrl(eventId, id) : `${eventUrl(eventId)}/reservations`, {
+    method: id ? "PATCH" : "POST",
+    body: JSON.stringify({ seat_ids: seatIds }),
   });
 }
 
-export function releaseSeat(seatId, sessionId) {
-  return request(`${API_BASE_URL}/seats/${seatId}/lock`, {
-    method: "DELETE",
-    body: sessionBody(sessionId),
-  });
-}
-
-export function purchaseSeat(seatId, sessionId) {
-  return request(`${API_BASE_URL}/seats/${seatId}/purchase`, {
+export function purchaseReservation(eventId, id, key) {
+  return request(`${reservationUrl(eventId, id)}/purchase`, {
     method: "POST",
-    body: sessionBody(sessionId),
+    headers: { "Idempotency-Key": key },
   });
 }

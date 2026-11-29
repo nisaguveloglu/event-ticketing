@@ -1,101 +1,154 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SeatMap from "../../components/SeatMap/SeatMap";
 import StatusLegend from "../../components/StatusLegend/StatusLegend";
+import OrderDelivery from "../../components/Ticket/OrderDelivery";
 import Ticket from "../../components/Ticket/Ticket";
-import { getSeats, lockSeat, purchaseSeat, releaseSeat } from "../../services/seatApi";
+import {
+  ensureGuestSession, getEvents, getReservation, getSeats,
+  purchaseReservation, saveReservation,
+} from "../../services/seatApi";
 import { getTicket } from "../../services/ticketApi";
-import { getSessionId } from "../../utils/session";
 import { connectSeatSocket } from "../../websocket/seatSocket";
 
+const formatPrice = (kurus) => new Intl.NumberFormat("tr-TR", {
+  style: "currency", currency: "TRY",
+}).format(kurus / 100);
+
 export default function EventPage() {
-  const sessionId = useRef(getSessionId());
-  const [seats, setSeats] = useState([]);
-  const [selectedSeatId, setSelectedSeatId] = useState(null);
-  const [busySeatId, setBusySeatId] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [events, setEvents] = useState([]);
+  const [eventId, setEventId] = useState(null);
   const [error, setError] = useState("");
-  const [connection, setConnection] = useState("connecting");
-  const [ticket, setTicket] = useState(null);
-
-  const selectedSeat = useMemo(
-    () => seats.find((seat) => seat.id === selectedSeatId),
-    [seats, selectedSeatId],
-  );
-
   useEffect(() => {
-    getSeats()
-      .then(setSeats)
-      .catch((requestError) => setError(requestError.message))
-      .finally(() => setLoading(false));
-
-    return connectSeatSocket({
-      onConnectionChange: setConnection,
-      onSeatUpdate: ({ seat_id: seatId, status }) => {
-        setSeats((currentSeats) =>
-          currentSeats.map((seat) => seat.id === seatId ? { ...seat, status } : seat),
-        );
-        setSelectedSeatId((currentSeatId) =>
-          currentSeatId === seatId && status !== "LOCKED" ? null : currentSeatId,
-        );
-      },
+    let active = true;
+    getEvents().then((items) => {
+      if (!active) return;
+      setEvents(items);
+      setEventId(items.find((item) => item.sales_open)?.id ?? items[0]?.id ?? null);
+      if (!items.length) setError("No events are available.");
+    }).catch((err) => {
+      if (active) setError(err.message);
     });
+    return () => { active = false; };
   }, []);
 
-  const handleSeatSelection = async (seat) => {
+  if (eventId === null) {
+    return <main className="app-shell">{error || "Loading events..."}</main>;
+  }
+  return <EventInventory key={eventId} {...{ events, eventId, setEventId }} />;
+}
+
+function EventInventory({ events, eventId, setEventId }) {
+  const [snapshot, setSnapshot] = useState(null);
+  const [reservation, setReservation] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [connection, setConnection] = useState("connecting");
+  const [purchaseResult, setPurchaseResult] = useState(null);
+  const pending = useRef(null);
+  const selectedIds = reservation?.seat_ids ?? [];
+  const salesOpen = events.find((item) => item.id === eventId).sales_open;
+  const applySnapshot = (next) => {
+    setSnapshot((current) => !current || next.version >= current.version ? next : current);
+  };
+
+  useEffect(() => {
+    let active = true;
+    getSeats(eventId).then((next) => {
+      if (active) applySnapshot(next);
+    }).catch((err) => {
+      if (active) setError(err.message);
+    });
+    ensureGuestSession().then(() => getReservation(eventId)).then((result) => {
+      if (active) setReservation(result);
+    }).catch((err) => {
+      if (active) setError(err.message);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    const close = connectSeatSocket({ eventId, onSnapshot: applySnapshot, onConnectionChange: setConnection });
+    return () => {
+      active = false;
+      close();
+    };
+  }, [eventId]);
+
+  useEffect(() => {
+    if (!reservation || busy || pending.current) return undefined;
+    const timeout = window.setTimeout(() => {
+      setReservation(null);
+      getSeats(eventId).then(applySnapshot).catch(() => {});
+    }, Math.max(0, Date.parse(reservation.expires_at) - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [eventId, reservation, busy]);
+
+  const chooseSeat = async (seat) => {
+    const next = selectedIds.includes(seat.id)
+      ? selectedIds.filter((id) => id !== seat.id)
+      : [...selectedIds, seat.id];
+    setBusy(true);
     setError("");
-    setBusySeatId(seat.id);
-
     try {
-      if (selectedSeatId === seat.id) {
-        await releaseSeat(seat.id, sessionId.current);
-        setSelectedSeatId(null);
-        return;
+      setReservation(await saveReservation(eventId, reservation?.id, next));
+    } catch (err) {
+      setError(err.message);
+      if (err.status === 409 || err.status === 404) {
+        await getReservation(eventId).then(setReservation).catch(() => {});
       }
-
-      if (selectedSeatId) {
-        await releaseSeat(selectedSeatId, sessionId.current);
-        setSelectedSeatId(null);
-      }
-
-      await lockSeat(seat.id, sessionId.current);
-      setSelectedSeatId(seat.id);
-    } catch (requestError) {
-      setError(requestError.message);
-      const freshSeats = await getSeats().catch(() => null);
-      if (freshSeats) setSeats(freshSeats);
     } finally {
-      setBusySeatId(null);
+      await getSeats(eventId).then(applySnapshot).catch(() => {});
+      setBusy(false);
     }
   };
 
-  const handlePurchase = async () => {
-    if (!selectedSeatId) return;
+  const purchase = async () => {
+    if (!reservation) return;
+    pending.current ??= crypto.randomUUID();
+    setBusy(true);
     setError("");
-    setBusySeatId(selectedSeatId);
-
     try {
-      const result = await purchaseSeat(selectedSeatId, sessionId.current);
-      const ticketDetails = await getTicket(result.ticket_code);
-      setSelectedSeatId(null);
-      setTicket(ticketDetails);
-    } catch (requestError) {
-      setError(requestError.message);
+      const order = await purchaseReservation(eventId, reservation.id, pending.current);
+      const details = await Promise.all(order.tickets.map((ticket) => getTicket(ticket.ticket_code)));
+      setPurchaseResult({ ...order, tickets: details });
+      setReservation(null);
+      pending.current = null;
+    } catch (err) {
+      setError(err.message);
+      if ([401, 403, 404, 409, 422].includes(err.status)) {
+        pending.current = null;
+        await getReservation(eventId).then(setReservation).catch(() => {});
+      }
     } finally {
-      setBusySeatId(null);
+      await getSeats(eventId).then(applySnapshot).catch(() => {});
+      setBusy(false);
     }
   };
 
-  if (ticket) return <main className="app-shell"><Ticket ticket={ticket} onClose={() => setTicket(null)} /></main>;
+  if (purchaseResult) {
+    return <main className="app-shell">
+      {Number.isInteger(purchaseResult.total_price_kurus) &&
+        <p>Order total {formatPrice(purchaseResult.total_price_kurus)}</p>}
+      {purchaseResult.id && <OrderDelivery orderId={purchaseResult.id} />}
+      {purchaseResult.tickets.map((ticket) =>
+        <Ticket key={ticket.id} ticket={ticket} onClose={() => setPurchaseResult(null)} />)}
+    </main>;
+  }
 
+  const seats = snapshot?.seats ?? [];
+  const categories = new Map(seats.filter((seat) => seat.category_name).map((seat) => [
+    `${seat.category_name} ${seat.price_kurus}`, seat,
+  ]));
+  const selectedSeats = seats.filter((seat) => selectedIds.includes(seat.id));
   return (
     <main className="app-shell">
       <header className="hero">
         <div>
-          <p className="eyebrow">Live event ticketing</p>
+          <label htmlFor="event">Event</label>
+          <select id="event" value={eventId} disabled={loading || busy || Boolean(reservation)}
+            onChange={(event) => setEventId(Number(event.target.value))}>
+            {events.map((event) => <option key={event.id} value={event.id}>{event.name}</option>)}
+          </select>
           <h1>Choose your place in the room</h1>
-          <p className="hero__description">
-            Select an available seat. Changes made by other visitors appear instantly.
-          </p>
         </div>
         <span className={`connection connection--${connection}`} aria-live="polite">
           <span />{connection === "connected" ? "Live updates" : "Reconnecting"}
@@ -103,36 +156,27 @@ export default function EventPage() {
       </header>
 
       <StatusLegend />
-
+      {categories.size > 0 && <ul aria-label="Ticket prices" className="ticket-prices">
+        {[...categories].map(([key, seat]) =>
+          <li key={key}>{seat.category_name} · {formatPrice(seat.price_kurus)}</li>)}
+      </ul>}
       {error && <div className="alert" role="alert">{error}</div>}
-
-      {loading ? (
-        <div className="loading">Loading seats...</div>
-      ) : seats.length === 0 ? (
-        <div className="empty-state">No seats are available for this hall.</div>
+      {loading ? <div className="loading">Loading seats...</div> : seats.length === 0 ? (
+        <div className="empty-state">No seats are available for this event.</div>
       ) : (
-        <SeatMap
-          seats={seats}
-          selectedSeatId={selectedSeatId}
-          busySeatId={busySeatId}
-          onSelect={handleSeatSelection}
-        />
+        <SeatMap seats={seats} selectedSeatIds={selectedIds}
+          disabled={busy || !salesOpen || Boolean(pending.current)} onSelect={chooseSeat} />
       )}
 
       <footer className="selection-bar">
         <div>
           <span>Your selection</span>
-          <strong>{selectedSeat ? `${selectedSeat.row}${selectedSeat.number}` : "No seat selected"}</strong>
+          <strong>{selectedSeats.map((seat) => `${seat.row}${seat.number}`).join(", ") || "No seat selected"}</strong>
+          {Number.isInteger(reservation?.total_price_kurus) &&
+            <strong>Total {formatPrice(reservation.total_price_kurus)}</strong>}
         </div>
-        <button
-          className="button"
-          type="button"
-          disabled={!selectedSeat || busySeatId !== null}
-          onClick={handlePurchase}
-        >
-          {busySeatId !== null && busySeatId === selectedSeatId
-            ? "Processing..."
-            : "Confirm purchase"}
+        <button className="button" type="button" disabled={!reservation || busy} onClick={purchase}>
+          {busy ? "Processing..." : pending.current ? "Retry purchase" : "Confirm purchase"}
         </button>
       </footer>
     </main>

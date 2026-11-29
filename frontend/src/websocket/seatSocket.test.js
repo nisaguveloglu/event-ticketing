@@ -37,33 +37,28 @@ describe("connectSeatSocket", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reports connection changes and forwards valid seat updates", () => {
-    const onSeatUpdate = vi.fn();
+  it("reports connection and forwards only snapshots for the subscribed event", () => {
+    const onSnapshot = vi.fn();
     const onConnectionChange = vi.fn();
-    const disconnect = connectSeatSocket({ onSeatUpdate, onConnectionChange });
+    const disconnect = connectSeatSocket({ eventId: 2, onSnapshot, onConnectionChange });
     const socket = FakeWebSocket.instances[0];
 
     expect(onConnectionChange).toHaveBeenCalledWith("connecting");
     socket.emit("open");
     expect(onConnectionChange).toHaveBeenCalledWith("connected");
+    expect(new URL(socket.url).pathname).toBe("/ws/events/2");
 
-    socket.emit("message", {
-      data: JSON.stringify({ seat_id: 5, status: "LOCKED" }),
-    });
-    expect(onSeatUpdate).toHaveBeenCalledWith({ seat_id: 5, status: "LOCKED" });
-
+    const snapshot = { event_id: 2, version: 7, seats: [{ id: 5, status: "LOCKED" }] };
+    socket.emit("message", { data: JSON.stringify({ ...snapshot, event_id: 1 }) });
+    socket.emit("message", { data: JSON.stringify(snapshot) });
     socket.emit("message", { data: "not-json" });
-    socket.emit("message", {
-      data: JSON.stringify({ seat_id: "5", status: "LOCKED" }),
-    });
-    expect(onSeatUpdate).toHaveBeenCalledTimes(1);
-
+    expect(onSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
     disconnect();
   });
 
   it("reconnects after an unexpected close and stops after cleanup", () => {
     const onConnectionChange = vi.fn();
-    const disconnect = connectSeatSocket({ onConnectionChange });
+    const disconnect = connectSeatSocket({ eventId: 2, onConnectionChange });
     const firstSocket = FakeWebSocket.instances[0];
 
     firstSocket.emit("close");

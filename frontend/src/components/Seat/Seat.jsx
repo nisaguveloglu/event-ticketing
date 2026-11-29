@@ -5,7 +5,7 @@ const STATUS_LABELS = {
   SOLD: "Sold",
 };
 
-export default function Seat({ seat, displayStatus, busy, onSelect }) {
+export default function Seat({ seat, displayStatus, busy, column, onSelect }) {
   const disabled = busy || displayStatus === "LOCKED" || displayStatus === "SOLD";
   const label = `${seat.row}${seat.number}, ${STATUS_LABELS[displayStatus]}`;
 
@@ -13,7 +13,8 @@ export default function Seat({ seat, displayStatus, busy, onSelect }) {
     <button
       type="button"
       className={`seat seat--${displayStatus.toLowerCase()}`}
-      aria-label={label}
+      aria-label={seat.category_name ? `${label}, ${seat.category_name}` : label}
+      style={column ? { gridColumn: column, gridRow: 1 } : undefined}
       aria-pressed={displayStatus === "SELECTED"}
       disabled={disabled}
       onClick={() => onSelect(seat)}

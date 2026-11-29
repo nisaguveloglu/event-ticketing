@@ -28,3 +28,12 @@ describe("SeatMap", () => {
     expect(screen.getByRole("button", { name: "A2, Selected by you" })).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+it("leaves the aisle column empty when the hall coordinates skip it", () => {
+  render(<SeatMap seats={[
+    { id: 5, row: "A", number: 5, x: 5, y: 1, status: "AVAILABLE" },
+    { id: 6, row: "A", number: 6, x: 7, y: 1, status: "AVAILABLE" },
+  ]} onSelect={() => {}} />);
+  expect(screen.getByRole("button", { name: "A5, Available" })).toHaveStyle({ gridColumn: "5" });
+  expect(screen.getByRole("button", { name: "A6, Available" })).toHaveStyle({ gridColumn: "7" });
+});

@@ -19,3 +19,7 @@ backend/.env
 
 # Test cache
 .pytest_cache/
+
+# Frontend dependencies and build output
+/frontend/node_modules/
+/frontend/dist/

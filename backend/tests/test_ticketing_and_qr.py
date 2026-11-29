@@ -8,6 +8,7 @@ import sys
 import threading
 import zlib
 
+from fastapi import HTTPException
 import pytest
 import segno
 from sqlalchemy import text
@@ -15,6 +16,9 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.database import Base, SessionLocal, engine
 from app.models.event import Event
+from app.models.event_seat import EventSeat
+from app.models.seat_segment import SeatSegment
+from app.models.ticket_category import TicketCategory
 from app.models.hall import Hall
 from app.models.seat import Seat, SeatStatus
 from app.models.seat_lock import SeatLock
@@ -138,96 +142,96 @@ def test_generate_ticket_code_format_and_sample():
         assert 16 <= len(code) <= 64
 
 
-def test_successful_purchase_creates_ticket_and_preserves_legacy_contract(client, db_session):
-    hall, seat, event = _seed_hall_seat_and_event(db_session, create_event=True)
+def _guest_headers(client):
+    headers = {"Origin": "http://localhost:5173"}
+    assert client.post("/guest-sessions", headers=headers).status_code == 201
+    return {**headers, "Cookie": f"et_session={client.cookies['et_session']}"}
 
-    lock_res = client.post(f"/seats/{seat.id}/lock", json={"session_id": "buyer-1"})
-    assert lock_res.status_code == 200
-    assert lock_res.json() == {
-        "message": "Seat locked successfully",
-        "seat_id": seat.id,
-        "status": "LOCKED",
-    }
 
-    purchase_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "buyer-1"})
-    assert purchase_res.status_code == 200
-    body = purchase_res.json()
-    assert body["message"] == "Seat purchased successfully"
-    assert body["seat_id"] == seat.id
-    assert body["status"] == "SOLD"
-    assert isinstance(body.get("ticket_code"), str) and len(body["ticket_code"]) >= 16
+def _add_event_inventory(db, event, *seats):
+    segment = SeatSegment(hall_id=event.hall_id, row_label="A", orphan_exempt=True)
+    category = TicketCategory(event_id=event.id, name="Standard", price_kurus=1000)
+    db.add_all([segment, category])
+    db.flush()
+    for seat in seats:
+        seat.segment_id = segment.id
+        db.add(EventSeat(event_id=event.id, seat_id=seat.id, category_id=category.id, price_kurus=1000))
+    db.commit()
 
+
+def _reserve(client, event, seat, guest):
+    response = client.post(
+        f"/events/{event.id}/reservations", headers=guest, json={"seat_ids": [seat.id]}
+    )
+    assert response.status_code == 201, response.text
+    return f"/events/{event.id}/reservations/{response.json()['id']}/purchase"
+
+
+def test_successful_purchase_creates_event_ticket(client, db_session):
+    hall, seat, event = _seed_hall_seat_and_event(db_session)
+    _add_event_inventory(db_session, event, seat)
+    guest = _guest_headers(client)
+    path = _reserve(client, event, seat, guest)
+    response = client.post(path, headers={**guest, "Idempotency-Key": "checkout"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["total_price_kurus"] == 1000
+    assert body["currency"] == "TRY"
+    assert len(body["tickets"]) == 1
     db_session.expire_all()
-    updated_seat = db_session.query(Seat).filter(Seat.id == seat.id).first()
-    assert updated_seat.status == SeatStatus.SOLD
-    remaining_lock = db_session.query(SeatLock).filter(SeatLock.seat_id == seat.id).first()
-    assert remaining_lock is None
-
-    tickets = db_session.query(Ticket).all()
-    assert len(tickets) == 1
-    assert tickets[0].ticket_code == body["ticket_code"]
-    assert tickets[0].event_id == event.id
-    assert tickets[0].seat_id == seat.id
-    assert tickets[0].session_id == "buyer-1"
-    assert tickets[0].event.hall_id == hall.id
+    inventory = db_session.query(EventSeat).filter_by(event_id=event.id, seat_id=seat.id).one()
+    assert inventory.status == SeatStatus.SOLD
+    assert inventory.current_reservation_id is None
+    ticket = db_session.query(Ticket).one()
+    assert ticket.ticket_code == body["tickets"][0]["ticket_code"]
+    assert len(ticket.ticket_code) >= 16
+    assert ticket.event_id == event.id
+    assert ticket.seat_id == seat.id
+    assert ticket.event.hall_id == hall.id
 
 
-def test_websocket_broadcast_on_purchase_preserves_format(client, db_session):
-    _, seat, _ = _seed_hall_seat_and_event(db_session, create_event=True)
-
-    with client.websocket_connect("/ws/seats") as ws:
-        lock_res = client.post(f"/seats/{seat.id}/lock", json={"session_id": "ws-user"})
-        assert lock_res.status_code == 200
-        ws_lock_msg = ws.receive_json()
-        assert ws_lock_msg == {"seat_id": seat.id, "status": "LOCKED"}
-
-        purchase_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "ws-user"})
-        assert purchase_res.status_code == 200
-        ws_purchase_msg = ws.receive_json()
-        assert ws_purchase_msg == {"seat_id": seat.id, "status": "SOLD"}
-
-    seats_res = client.get("/seats/")
-    assert seats_res.status_code == 200
-    assert seats_res.json() == [
-        {
-            "id": seat.id,
-            "hall_id": seat.hall_id,
-            "row": "A",
-            "number": 1,
-            "status": "SOLD",
-        }
-    ]
+def test_websocket_snapshot_on_purchase(client, db_session):
+    _, seat, event = _seed_hall_seat_and_event(db_session)
+    _add_event_inventory(db_session, event, seat)
+    guest = _guest_headers(client)
+    with client.websocket_connect(f"/ws/events/{event.id}", headers=guest) as ws:
+        before = ws.receive_json()
+        path = _reserve(client, event, seat, guest)
+        locked = ws.receive_json()
+        assert locked["version"] > before["version"]
+        assert locked["seats"][0]["status"] == "LOCKED"
+        response = client.post(path, headers={**guest, "Idempotency-Key": "checkout"})
+        assert response.status_code == 201
+        sold = ws.receive_json()
+        assert sold["version"] > locked["version"]
+        assert sold["seats"][0]["status"] == "SOLD"
+    assert client.get(f"/events/{event.id}/seats").json() == sold
 
 
-def test_purchase_rejected_without_lock_or_with_foreign_lock(client, db_session):
-    _, seat, _ = _seed_hall_seat_and_event(db_session, create_event=True)
-
-    no_lock_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "user-a"})
-    assert no_lock_res.status_code == 409
+def test_purchase_rejected_without_reservation_or_with_foreign_owner(client, db_session):
+    _, seat, event = _seed_hall_seat_and_event(db_session)
+    _add_event_inventory(db_session, event, seat)
+    guest = _guest_headers(client)
+    stranger = _guest_headers(client)
+    assert client.post(
+        f"/events/{event.id}/reservations/999/purchase",
+        headers={**guest, "Idempotency-Key": "checkout"},
+    ).status_code == 404
+    path = _reserve(client, event, seat, guest)
+    assert client.post(path, headers={**stranger, "Idempotency-Key": "checkout"}).status_code == 404
     assert db_session.query(Ticket).count() == 0
-
-    client.post(f"/seats/{seat.id}/lock", json={"session_id": "owner-session"})
-
-    foreign_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "intruder-session"})
-    assert foreign_res.status_code == 409
-
-    db_session.expire_all()
-    assert db_session.query(Ticket).count() == 0
-    assert db_session.query(Seat).filter(Seat.id == seat.id).first().status == SeatStatus.LOCKED
-    assert db_session.query(SeatLock).filter(SeatLock.seat_id == seat.id).first().session_id == "owner-session"
+    inventory = db_session.query(EventSeat).one()
+    assert inventory.status == SeatStatus.LOCKED
+    assert inventory.current_reservation_id is not None
 
 
-def test_double_purchase_rejected(client, db_session):
-    _, seat, _ = _seed_hall_seat_and_event(db_session, create_event=True)
-
-    client.post(f"/seats/{seat.id}/lock", json={"session_id": "user-1"})
-    first_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "user-1"})
-    assert first_res.status_code == 200
-
-    second_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "user-1"})
-    assert second_res.status_code == 409
-    assert second_res.json()["detail"] == "Seat is already sold"
-    assert db_session.query(Ticket).count() == 1
+def test_legacy_mutations_remain_disabled(client):
+    for method, path in [
+        ("POST", "/seats/1/lock"),
+        ("DELETE", "/seats/1/lock"),
+        ("POST", "/seats/1/purchase"),
+    ]:
+        assert client.request(method, path, json={"session_id": "legacy"}).status_code == 410
 
 
 def test_composite_unique_constraint_event_seat_at_db_level(db_session):
@@ -260,7 +264,9 @@ def test_ticket_code_collision_retries_and_succeeds(client, db_session, monkeypa
     db_session.add(existing)
     db_session.commit()
 
-    client.post(f"/seats/{seat2.id}/lock", json={"session_id": "buyer-2"})
+    _add_event_inventory(db_session, event, seat2)
+    guest = _guest_headers(client)
+    path = _reserve(client, event, seat2, guest)
 
     generated_sequence = iter(["COLLIDING_CODE_XYZ", "FRESH_UNIQUE_CODE_999"])
     monkeypatch.setattr(
@@ -268,9 +274,9 @@ def test_ticket_code_collision_retries_and_succeeds(client, db_session, monkeypa
         lambda: next(generated_sequence),
     )
 
-    res = client.post(f"/seats/{seat2.id}/purchase", json={"session_id": "buyer-2"})
-    assert res.status_code == 200
-    assert res.json()["ticket_code"] == "FRESH_UNIQUE_CODE_999"
+    res = client.post(path, headers={**guest, "Idempotency-Key": "checkout"})
+    assert res.status_code == 201
+    assert res.json()["tickets"][0]["ticket_code"] == "FRESH_UNIQUE_CODE_999"
     assert db_session.query(Ticket).count() == 2
 
 
@@ -290,22 +296,22 @@ def test_rollback_when_ticket_creation_fails_preserves_lock_and_status(client, d
     db_session.add(existing)
     db_session.commit()
 
-    client.post(f"/seats/{seat2.id}/lock", json={"session_id": "buyer-rollback"})
+    _add_event_inventory(db_session, event, seat2)
+    guest = _guest_headers(client)
+    path = _reserve(client, event, seat2, guest)
 
     monkeypatch.setattr(
         "app.services.ticket_service.generate_ticket_code",
         lambda: "ALWAYS_COLLIDES",
     )
 
-    res = client.post(f"/seats/{seat2.id}/purchase", json={"session_id": "buyer-rollback"})
+    res = client.post(path, headers={**guest, "Idempotency-Key": "checkout"})
     assert res.status_code == 500
 
     db_session.expire_all()
-    refreshed_seat2 = db_session.query(Seat).filter(Seat.id == seat2.id).first()
+    refreshed_seat2 = db_session.query(EventSeat).filter_by(seat_id=seat2.id).one()
     assert refreshed_seat2.status == SeatStatus.LOCKED
-    lock_still_there = db_session.query(SeatLock).filter(SeatLock.seat_id == seat2.id).first()
-    assert lock_still_there is not None
-    assert lock_still_there.session_id == "buyer-rollback"
+    assert refreshed_seat2.current_reservation_id is not None
     assert db_session.query(Ticket).filter(Ticket.seat_id == seat2.id).count() == 0
 
 
@@ -342,13 +348,15 @@ def test_unrelated_integrity_error_is_not_retried_or_masked_and_rolls_back(db_se
     assert db_session.query(Ticket).count() == 0
 
 
-def test_missing_or_multiple_events_returns_explicit_error_and_rolls_back(client, db_session):
+def test_legacy_service_rejects_missing_or_multiple_events(db_session):
     hall, seat, _ = _seed_hall_seat_and_event(db_session, create_event=False)
-    client.post(f"/seats/{seat.id}/lock", json={"session_id": "buyer-event-check"})
+    seat.status = SeatStatus.LOCKED
+    db_session.add(SeatLock(seat_id=seat.id, session_id="buyer-event-check"))
+    db_session.commit()
 
-    no_event_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "buyer-event-check"})
-    assert no_event_res.status_code == 409
-    assert "No active event" in no_event_res.json()["detail"]
+    with pytest.raises(HTTPException, match="No active event") as error:
+        purchase_seat(db_session, seat.id, "buyer-event-check")
+    assert error.value.status_code == 409
 
     db_session.expire_all()
     assert db_session.query(Seat).filter(Seat.id == seat.id).first().status == SeatStatus.LOCKED
@@ -359,9 +367,9 @@ def test_missing_or_multiple_events_returns_explicit_error_and_rolls_back(client
     db_session.add_all([e1, e2])
     db_session.commit()
 
-    multi_event_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "buyer-event-check"})
-    assert multi_event_res.status_code == 409
-    assert "Multiple events" in multi_event_res.json()["detail"]
+    with pytest.raises(HTTPException, match="Multiple events") as error:
+        purchase_seat(db_session, seat.id, "buyer-event-check")
+    assert error.value.status_code == 409
 
     db_session.expire_all()
     assert db_session.query(Seat).filter(Seat.id == seat.id).first().status == SeatStatus.LOCKED
@@ -410,9 +418,12 @@ def test_service_layer_concurrent_purchase_requests_serialized(db_session):
 
 def test_get_ticket_and_qr_endpoints_and_404(client, db_session):
     hall, seat, event = _seed_hall_seat_and_event(db_session, create_event=True)
-    client.post(f"/seats/{seat.id}/lock", json={"session_id": "qr-buyer"})
-    purchase_res = client.post(f"/seats/{seat.id}/purchase", json={"session_id": "qr-buyer"})
-    ticket_code = purchase_res.json()["ticket_code"]
+    _add_event_inventory(db_session, event, seat)
+    guest = _guest_headers(client)
+    path = _reserve(client, event, seat, guest)
+    purchase_res = client.post(path, headers={**guest, "Idempotency-Key": "qr-checkout"})
+    assert purchase_res.status_code == 201
+    ticket_code = purchase_res.json()["tickets"][0]["ticket_code"]
 
     ticket_res = client.get(f"/tickets/{ticket_code}")
     assert ticket_res.status_code == 200

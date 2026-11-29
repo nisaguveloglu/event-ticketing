@@ -1,6 +1,5 @@
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-import os
 import re
 import smtplib
 from typing import Callable
@@ -8,6 +7,7 @@ from typing import Callable
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.email_delivery import EmailDelivery, EmailDeliveryStatus
 from app.models.order import Order
 from app.models.ticket import Ticket
@@ -136,11 +136,11 @@ def _default_smtp_sender(
     pdf_bytes: bytes,
     order_id: int,
 ) -> None:
-    smtp_host = os.environ.get("SMTP_HOST", "127.0.0.1")
-    smtp_port = int(os.environ.get("SMTP_PORT", "1025"))
-    smtp_user = os.environ.get("SMTP_USERNAME", "")
-    smtp_pass = os.environ.get("SMTP_PASSWORD", "")
-    smtp_from = os.environ.get("SMTP_FROM", "noreply@event-ticketing.local")
+    smtp_host = settings.smtp_host
+    smtp_port = settings.smtp_port
+    smtp_user = settings.smtp_username
+    smtp_pass = settings.smtp_password.get_secret_value() if settings.smtp_password else ""
+    smtp_from = settings.smtp_from
 
     msg = EmailMessage()
     msg["Subject"] = subject

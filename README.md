@@ -571,196 +571,19 @@ Seat Service
 PostgreSQL
 ```
 
-Seat lock sonrasında:
+## Stage 1 rezervasyon, satın alma ve canlı envanter
 
-```text
-Frontend
-   ↓
-POST /seats/{id}/lock
-   ↓
-Backend
-   ↓
-Seat = LOCKED
-   ↓
-Database Update
-   ↓
-WebSocket Broadcast
-   ↓
-Connected Clients
-```
+Frontend etkinlikleri `GET /events` ile listeler, koltukları
+`GET /events/{event_id}/seats` üzerinden alır. Misafir oturumu HttpOnly çerezle
+yönetilir. Rezervasyon oluşturma, güncelleme ve iptal etkinlik kapsamındadır.
+Satın alma `Idempotency-Key` ile tekrar edilebilir ve ödeme simüle edilir.
 
----
+Koltuk durumu `EventSeat` üzerinden `AVAILABLE`, `LOCKED` ve `SOLD` olarak
+izlenir. `/ws/events/{event_id}` bağlantısı etkinliğin sürümlü envanter görüntüsünü
+gönderir.
 
-# Seat State Flow
-
-Temel seat state geçişleri:
-
-```text
-AVAILABLE
-    ↓
-   LOCK
-    ↓
- LOCKED
-```
-
-Kullanıcı seçimden vazgeçerse:
-
-```text
-LOCKED
-    ↓
- RELEASE
-    ↓
-AVAILABLE
-```
-
-Satın alma tamamlanırsa:
-
-```text
-LOCKED
-    ↓
- PURCHASE
-    ↓
-  SOLD
-```
-
----
-
-# Existing Backend Endpoints
-
-## Get Seats
-
-```text
-GET /seats/
-```
-
-Frontend seat map'i oluştururken bu endpoint kullanılabilir.
-
-Response örneği:
-
-```json
-[
-  {
-    "id": 1,
-    "hall_id": 1,
-    "row": "A",
-    "number": 1,
-    "status": "AVAILABLE"
-  }
-]
-```
-
----
-
-## Lock Seat
-
-```text
-POST /seats/{seat_id}/lock
-```
-
-Request:
-
-```json
-{
-  "session_id": "user-a"
-}
-```
-
-Başarılı durumda:
-
-```text
-Seat → LOCKED
-```
-
----
-
-## Release Seat
-
-```text
-DELETE /seats/{seat_id}/lock
-```
-
-Request:
-
-```json
-{
-  "session_id": "user-a"
-}
-```
-
-Başarılı durumda:
-
-```text
-Seat → AVAILABLE
-```
-
----
-
-## Purchase Seat
-
-```text
-POST /seats/{seat_id}/purchase
-```
-
-Request:
-
-```json
-{
-  "session_id": "user-a"
-}
-```
-
-Başarılı durumda:
-
-```text
-Seat → SOLD
-```
-
-Şu anda gerçek ödeme yapılmamaktadır.
-
-Purchase yalnızca backend akışını simüle etmektedir.
-
----
-
-# WebSocket Contract
-
-Frontend ile backend arasındaki WebSocket endpoint:
-
-```text
-ws://127.0.0.1:8000/ws/seats
-```
-
-Backend seat durumu değiştiğinde aşağıdaki formatta mesaj gönderir.
-
-Lock:
-
-```json
-{
-  "seat_id": 5,
-  "status": "LOCKED"
-}
-```
-
-Release:
-
-```json
-{
-  "seat_id": 5,
-  "status": "AVAILABLE"
-}
-```
-
-Purchase:
-
-```json
-{
-  "seat_id": 5,
-  "status": "SOLD"
-}
-```
-
-Frontend WebSocket client bu formatı değiştirmeden kullanmalıdır.
-
-Bu format frontend-backend entegrasyonu için ortak contract olarak kabul edilmelidir.
+- [Stage 1 API sözleşmesi](docs/contracts/s1.md)
+- [Check-in, PDF ve e-posta API sözleşmesi](docs/contracts/s1-ticket-delivery.md)
 
 ---
 
@@ -997,9 +820,9 @@ Tamamlanan çalışmalar Pull Request ile birleştirilmelidir.
 ✓ Seat model
 ✓ SeatLock model
 ✓ Seat status enum
-✓ GET /seats
+✓ Etkinlik bazlı koltuk envanteri
 ✓ Basic seat lock
-✓ Lock ownership with session_id
+✓ Misafir çereziyle rezervasyon sahipliği
 ✓ Lock release
 ✓ Purchase simulation
 ✓ SOLD protection

@@ -1,30 +1,37 @@
-import { WS_URL } from "../config";
+import { WS_BASE_URL } from "../config";
 
-export function connectSeatSocket({ onSeatUpdate, onConnectionChange }) {
+export function connectSeatSocket({ eventId, onSnapshot, onConnectionChange }) {
   let socket;
   let reconnectTimer;
   let closedByClient = false;
 
   const connect = () => {
     onConnectionChange?.("connecting");
-    socket = new WebSocket(WS_URL);
+    const connection = new WebSocket(new URL(`/ws/events/${eventId}`, WS_BASE_URL).href);
+    socket = connection;
 
-    socket.addEventListener("open", () => onConnectionChange?.("connected"));
-    socket.addEventListener("message", (event) => {
+    connection.addEventListener("open", () => {
+      if (!closedByClient) onConnectionChange?.("connected");
+    });
+    connection.addEventListener("message", (event) => {
+      if (closedByClient) return;
+      let snapshot;
       try {
-        const update = JSON.parse(event.data);
-        if (Number.isInteger(update.seat_id) && update.status) {
-          onSeatUpdate(update);
-        }
+        snapshot = JSON.parse(event.data);
       } catch {
-        // Ignore malformed messages without interrupting future updates.
+        return;
+      }
+      if (snapshot?.event_id === eventId &&
+          Number.isInteger(snapshot.version) && Array.isArray(snapshot.seats)) {
+        onSnapshot?.(snapshot);
       }
     });
-    socket.addEventListener("close", () => {
+    connection.addEventListener("close", () => {
+      if (closedByClient) return;
       onConnectionChange?.("disconnected");
-      if (!closedByClient) reconnectTimer = window.setTimeout(connect, 2000);
+      reconnectTimer = window.setTimeout(connect, 2000);
     });
-    socket.addEventListener("error", () => socket.close());
+    connection.addEventListener("error", () => connection.close());
   };
 
   connect();

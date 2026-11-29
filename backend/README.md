@@ -38,7 +38,7 @@ try {
 
 ## 4. Ortam Değişkenleri (`backend/.env`)
 
-`app/core/config.py` içindeki `Settings` sınıfı çalışma dizinindeki `.env` dosyasından yalnızca `DATABASE_URL` alanını okur. `backend/.env` dosyası mevcut değilse `backend/.env.example` şablonunu kopyalayarak oluşturun (mevcut `backend/.env` dosyanız varsa üzerine yazmayın):
+`app/core/config.py` içindeki `Settings` sınıfı çalışma dizinindeki `.env` dosyasından `DATABASE_URL` dahil yapılandırma alanlarını okur. Yerel HTTP geliştirmesi için `SESSION_COOKIE_SECURE=false` kullanın. HTTPS ortamlarında varsayılan güvenli çerez ayarını koruyun. `backend/.env` dosyası mevcut değilse `backend/.env.example` şablonunu kopyalayarak oluşturun (mevcut `backend/.env` dosyanız varsa üzerine yazmayın):
 
 **Başlangıç dizini:** Proje kök dizini (`event-ticketing`) — komut bloğu `backend` dizinine geçip tamamlandığında tekrar proje kök dizinine döner:
 
@@ -61,14 +61,14 @@ try {
 
 ```powershell
 cd .\backend
+.\venv\Scripts\python.exe -m alembic upgrade head
+if ($LASTEXITCODE -ne 0) { throw "Veritabani gecisi basarisiz oldu." }
 .\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 > **Terminal Notu:** `uvicorn` çalıştığı sürece bu PowerShell terminali sunucu tarafından meşgul tutulur (ve çalışma dizini `backend` olarak kalır). Sunucuyu kapatmadan **Bölüm 6 (Seed)** ve **Bölüm 7 (Test)** adımlarını uygulamak için proje kök dizininde (`event-ticketing`) **yeni/ayrı bir PowerShell terminali** açın.
 
-Sunucu başladığında `Base.metadata.create_all(bind=engine)` eksik tabloları (`halls`, `seats`, `seat_locks`, `events`, `tickets`) mevcut verileri silmeden oluşturur.
-
-> **Şema Notu:** Gerek `Base.metadata.create_all` gerekse `database/` altındaki `CREATE TABLE IF NOT EXISTS` ifadeleri yalnızca henüz mevcut olmayan tabloları/indeksleri oluşturur; daha önce farklı sütun, varsayılan değer veya kısıtlarla oluşturulmuş mevcut bir tablonun şemasını otomatik olarak değiştirmez (`ALTER TABLE` yapmaz).
+Stage 1 şemasını Alembic yükseltmesi hazırlar. Sunucunun açılması mevcut şemayı değiştirmez.
 
 Swagger UI adresi:
 - `http://127.0.0.1:8001/docs`
@@ -77,17 +77,14 @@ Swagger UI adresi:
 
 **Başlangıç dizini:** Proje kök dizininde (`event-ticketing`) açılan **ayrı bir PowerShell terminali** (`uvicorn` çalışan terminal meşgul olduğu için):
 
-Mevcut salonu, koltukları (ID ve durumlarıyla), kilitleri ve biletleri koruyarak prototipin tek demo etkinliğini (`Opening Night Concert`) eklemek için:
+İki salon, üç etkinlik ve etkinlik bazlı koltuk envanterini yerel demo veritabanına eklemek için:
 
 ```powershell
-Get-Content .\database\seed\001_main_hall_event_seed.sql -Raw | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d cinema
+Get-Content .\database\seed\002_s1_two_halls_three_events_seed.sql -Raw | docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d cinema
 if ($LASTEXITCODE -ne 0) { throw "Seed calistirma islemi basarisiz oldu (exit code: $LASTEXITCODE)." }
 ```
 
-Bu betik:
-- Hiç salon yoksa `Main Hall` salonunu, `A1`–`A6` koltuklarını ve `Opening Night Concert` etkinliğini oluşturur.
-- Tek uygun `Main Hall` salonu varsa mevcut koltukların ID, durum (`AVAILABLE`/`LOCKED`/`SOLD`), kilit ve biletlerini değiştirmeden eksik koltuk/etkinliği tamamlar; tekrar çalıştırıldığında kopya kayıt üretmez.
-- Birden fazla salon/etkinlik veya prototiple uyumsuz mevcut bir salon/etkinlik durumu varsa transaction içinde açık hata (`RAISE EXCEPTION`) vererek hiçbir değişiklik yapmadan durur.
+Stage 1 seed betiği tekrar çalıştırılabilir ve mevcut satış durumlarını korur.
 
 ## 7. İzole Test Veritabanında (`cinema_test`) Testleri Çalıştırma
 
@@ -125,3 +122,10 @@ try {
     Pop-Location
 }
 ```
+
+## 8. QR check-in and email delivery configuration
+
+- `POST /check-ins` is disabled with HTTP 503 unless `CHECKIN_STAFF_TOKEN` is configured. Keep this token private; it is used as a Bearer credential by authorized staff.
+- `POST /orders/{order_id}/email-deliveries` queues email, but it does **not** confirm SMTP delivery. The 5-second background worker will send due deliveries and record retries/failures.
+- The provided `docker-compose.yml` runs PostgreSQL only. For email delivery, supply a reachable SMTP service and configure `SMTP_HOST`, `SMTP_PORT` and `SMTP_FROM` (and optional SMTP credentials) in the backend process environment. Without an SMTP server, sends will fail and be retried.
+- `opencv-python-headless` and `numpy` are required only for QR decoding verification tests, not for generating order PDFs in the production API. Install `requirements-dev.txt` to run Murat's full test suite.

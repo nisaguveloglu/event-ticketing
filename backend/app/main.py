@@ -3,16 +3,17 @@ from sqlalchemy import text
 
 from app.api.seats import router as seats_router
 from app.api.tickets import router as tickets_router
-from app.core.database import Base, engine
+from app.api.guest_sessions import router as guest_sessions_router
+from app.core.database import engine
 from app.models import Event, Hall, Seat, SeatLock, Ticket
 from app.websocket.manager import manager
 
-Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
 
 app.include_router(seats_router)
 app.include_router(tickets_router)
+app.include_router(guest_sessions_router)
 
 
 @app.get("/")

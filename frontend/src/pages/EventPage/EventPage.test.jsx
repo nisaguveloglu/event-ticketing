@@ -14,6 +14,26 @@ vi.mock("../../services/ticketApi", () => ({
   getTicketQrUrl: (code) => `/tickets/${code}/qr`,
 }));
 
+it("offers a retry when inventory fails and renders seats after recovery", async () => {
+  api.getEvents.mockResolvedValue([{ id: 4, name: "Opening night", sales_open: true }]);
+  api.getSeats.mockRejectedValueOnce(new Error("Inventory unavailable")).mockResolvedValue({
+    event_id: 4,
+    version: 1,
+    seats: [{ id: 1, row: "A", number: 1, status: "AVAILABLE" }],
+  });
+  api.ensureGuestSession.mockResolvedValue();
+  api.getReservation.mockResolvedValue(null);
+  connectSeatSocket.mockReturnValue(() => {});
+
+  render(<EventPage />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load seats.");
+  expect(screen.queryByText("No seats are available for this event.")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry seats" }));
+
+  expect(await screen.findByRole("button", { name: "A1, Available" })).toBeEnabled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("creates and updates a reservation, then retries checkout with the same key", async () => {
   const seats = [
     { id: 1, row: "A", number: 1, status: "AVAILABLE" },
@@ -47,7 +67,7 @@ it("creates and updates a reservation, then retries checkout with the same key",
   await waitFor(() => expect(screen.getByRole("button", { name: "Confirm purchase" })).toBeEnabled());
   expect(api.saveReservation).toHaveBeenNthCalledWith(2, 4, 6, [1, 2]);
 
-  const { onSnapshot } = connectSeatSocket.mock.calls[0][0];
+  const { onSnapshot } = connectSeatSocket.mock.lastCall[0];
   act(() => {
     onSnapshot({ event_id: 4, version: 2, seats: seats.map((seat) => ({ ...seat, status: "LOCKED" })) });
   });

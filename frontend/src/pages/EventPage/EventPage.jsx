@@ -39,6 +39,8 @@ export default function EventPage() {
 
 function EventInventory({ events, eventId, setEventId }) {
   const [snapshot, setSnapshot] = useState(null);
+  const [seatError, setSeatError] = useState("");
+  const [seatRetry, setSeatRetry] = useState(0);
   const [reservation, setReservation] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -57,7 +59,7 @@ function EventInventory({ events, eventId, setEventId }) {
     getSeats(eventId).then((next) => {
       if (active) applySnapshot(next);
     }).catch((err) => {
-      if (active) setError(err.message);
+      if (active) setSeatError(err.message);
     });
     ensureGuestSession().then(() => getReservation(eventId)).then((result) => {
       if (active) setReservation(result);
@@ -71,7 +73,7 @@ function EventInventory({ events, eventId, setEventId }) {
       active = false;
       close();
     };
-  }, [eventId]);
+  }, [eventId, seatRetry]);
 
   useEffect(() => {
     if (!reservation || busy || pending.current) return undefined;
@@ -148,27 +150,37 @@ function EventInventory({ events, eventId, setEventId }) {
             onChange={(event) => setEventId(Number(event.target.value))}>
             {events.map((event) => <option key={event.id} value={event.id}>{event.name}</option>)}
           </select>
-          <h1>Choose your place in the room</h1>
+          <h1>Select seats</h1>
         </div>
         <span className={`connection connection--${connection}`} aria-live="polite">
           <span />{connection === "connected" ? "Live updates" : "Reconnecting"}
         </span>
       </header>
 
-      <StatusLegend />
+      {seats.length > 0 && <StatusLegend />}
       {categories.size > 0 && <ul aria-label="Ticket prices" className="ticket-prices">
         {[...categories].map(([key, seat]) =>
           <li key={key}>{seat.category_name} · {formatPrice(seat.price_kurus)}</li>)}
       </ul>}
       {error && <div className="alert" role="alert">{error}</div>}
-      {loading ? <div className="loading">Loading seats...</div> : seats.length === 0 ? (
+      {!snapshot && seatError && (
+        <div className="alert" role="alert">
+          <span>Could not load seats. {seatError}</span>
+          <button className="alert__action" type="button" onClick={() => {
+            setSeatError("");
+            setLoading(true);
+            setSeatRetry((attempt) => attempt + 1);
+          }}>Retry seats</button>
+        </div>
+      )}
+      {loading || (!snapshot && !seatError) ? <div className="loading">Loading seats...</div> : !snapshot ? null : seats.length === 0 ? (
         <div className="empty-state">No seats are available for this event.</div>
       ) : (
         <SeatMap seats={seats} selectedSeatIds={selectedIds}
           disabled={busy || !salesOpen || Boolean(pending.current)} onSelect={chooseSeat} />
       )}
 
-      <footer className="selection-bar">
+      {(seats.length > 0 || reservation) && <footer className="selection-bar">
         <div>
           <span>Your selection</span>
           <strong>{selectedSeats.map((seat) => `${seat.row}${seat.number}`).join(", ") || "No seat selected"}</strong>
@@ -176,9 +188,10 @@ function EventInventory({ events, eventId, setEventId }) {
             <strong>Total {formatPrice(reservation.total_price_kurus)}</strong>}
         </div>
         <button className="button" type="button" disabled={!reservation || busy} onClick={purchase}>
-          {busy ? "Processing..." : pending.current ? "Retry purchase" : "Confirm purchase"}
+          {busy ? "Processing..." : pending.current ? "Retry purchase" :
+            reservation ? "Confirm purchase" : "Select seats to continue"}
         </button>
-      </footer>
+      </footer>}
     </main>
   );
 }

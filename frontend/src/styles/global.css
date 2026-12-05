@@ -48,6 +48,10 @@ h1 { max-width: 650px; font-size: clamp(2rem, 4vw, 3.5rem); line-height: 1.1; }
 .selection-bar div { display: grid; gap: 3px; }
 .selection-bar span { color: #7d8ba3; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.12em; }
 .selection-bar strong { font-size: 1.08rem; }
+.check-in-form { display: grid; gap: 14px; max-width: 26rem; margin-block: 24px; }
+.check-in-form label { display: grid; gap: 6px; }
+.check-in-form input { width: 100%; padding: 10px; font: inherit; }
+.check-in-form video { width: 100%; max-width: 320px; border-radius: 12px; }
 .button { padding: 13px 20px; border: 0; border-radius: 12px; color: #092019; background: #5ce1b7; font-weight: 800; cursor: pointer; }
 .button:hover:not(:disabled) { filter: brightness(1.08); }
 .button:disabled { color: #6f7b8c; background: #273246; cursor: not-allowed; }
@@ -66,7 +70,7 @@ h1 { max-width: 650px; font-size: clamp(2rem, 4vw, 3.5rem); line-height: 1.1; }
   .app-shell { width: min(100% - 20px, 1100px); padding-top: 28px; }
   .hero { flex-direction: column; }
   .seat-map { border-radius: 20px; }
-  .selection-bar { padding: 14px 12px; }
+  .selection-bar { position: static; flex-wrap: wrap; gap: 12px; margin-top: 18px; padding: 14px 12px; }
   .ticket { grid-template-columns: 1fr; }
   .ticket__qr { width: min(260px, 100%); }
 }

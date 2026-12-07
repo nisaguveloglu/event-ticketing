@@ -46,7 +46,7 @@ export default function EventPage() {
   }, []);
 
   if (eventId === null) {
-    return <main className="app-shell">{error || "Loading events..."}</main>;
+    return <main className="app-shell purchase-shell">{error || "Loading events..."}</main>;
   }
   return <EventInventory key={eventId} {...{ events, eventId, setEventId }} />;
 }
@@ -177,7 +177,7 @@ function EventInventory({ events, eventId, setEventId }) {
   };
 
   if (purchaseResult) {
-    return <main className="app-shell">
+    return <main className="app-shell purchase-shell">
       {Number.isInteger(purchaseResult.total_price_kurus) &&
         <p>Order total {formatPrice(purchaseResult.total_price_kurus)}</p>}
       {purchaseResult.id && <OrderDelivery orderId={purchaseResult.id} />}
@@ -199,7 +199,7 @@ function EventInventory({ events, eventId, setEventId }) {
     <main className="app-shell">
       <header className="hero">
         <div>
-          <label htmlFor="event">Event</label>
+          <label className="event-label" htmlFor="event">Event</label>
           <select id="event" value={eventId} disabled={loading || busy || Boolean(pending.current) || nextEventId !== null}
             onChange={(event) => {
               const next = Number(event.target.value);

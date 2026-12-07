@@ -63,7 +63,7 @@ staffTest("a scanned demo ticket is accepted once and rejected on repeat", async
 
     await staff.goto("/staff/check-in");
     await staff.getByLabel("Staff credential").fill(staffToken);
-    await staff.getByLabel("Event ID").fill(otherEventId);
+    await staff.getByLabel("Event", { exact: true }).selectOption(otherEventId);
     await staff.getByRole("button", { name: "Scan QR code" }).click();
     await expect(staff.getByText("Code scanned.", { exact: false })).toBeVisible();
     const ticketCode = (await qr.getAttribute("alt")).replace("QR code for ticket ", "");
@@ -72,7 +72,7 @@ staffTest("a scanned demo ticket is accepted once and rejected on repeat", async
     const checkButton = staff.getByRole("button", { name: "Check ticket", exact: true });
     await checkButton.click();
     await expect(staff.getByText("This ticket is for a different event.")).toBeVisible();
-    await staff.getByLabel("Event ID").fill(eventId);
+    await staff.getByLabel("Event", { exact: true }).selectOption(eventId);
     await checkButton.click();
     await expect(staff.getByText("Ticket accepted.")).toBeVisible();
     await checkButton.click();

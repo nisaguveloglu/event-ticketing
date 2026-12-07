@@ -1,6 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import StaffCheckIn from "./StaffCheckIn";
+import { getEvents } from "../services/seatApi";
+
+vi.mock("../services/seatApi", () => ({ getEvents: vi.fn() }));
+beforeEach(() => getEvents.mockResolvedValue([{ id: 4, name: "Opening Night Concert" }]));
 
 vi.mock("jsqr", () => ({ default: vi.fn(() => ({ data: "TKT-456" })) }));
 
@@ -19,7 +23,8 @@ it.each([
   const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", fetchMock);
   render(<StaffCheckIn />);
-  fireEvent.change(screen.getByLabelText("Event ID"), { target: { value: "4" } });
+  await screen.findByRole("option", { name: "Opening Night Concert" });
+  fireEvent.change(screen.getByLabelText("Event"), { target: { value: "4" } });
   fireEvent.change(screen.getByLabelText("Staff credential"), { target: { value: "test-only" } });
   fireEvent.change(screen.getByLabelText("Ticket code"), { target: { value: "TKT-123" } });
   fireEvent.click(screen.getByRole("button", { name: "Check ticket" }));

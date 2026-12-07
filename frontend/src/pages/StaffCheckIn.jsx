@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE_URL } from "../config";
+import { getEvents } from "../services/seatApi";
 
 const outcomes = {
   ACCEPTED: "Ticket accepted.",
@@ -9,6 +10,7 @@ const outcomes = {
 };
 
 export default function StaffCheckIn() {
+  const [events, setEvents] = useState(null);
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
   const [ticketCode, setTicketCode] = useState("");
@@ -16,6 +18,13 @@ export default function StaffCheckIn() {
   const [cameraMessage, setCameraMessage] = useState("");
   const video = useRef(null);
   const processing = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    getEvents().then((items) => { if (active) setEvents(items); })
+      .catch(() => { if (active) setEvents([]); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!scanning) return undefined;
@@ -137,22 +146,43 @@ export default function StaffCheckIn() {
     <main className="app-shell">
       <h1>Staff check-in</h1>
       <form className="check-in-form" onSubmit={submit} autoComplete="off">
-        <label>Event ID<input name="eventId" type="number" min="1" step="1" required /></label>
-        <label>Staff credential<input name="staffToken" type="password" autoComplete="off" required /></label>
-        <label>Ticket code<input name="ticketCode" type="text" value={ticketCode}
-          onChange={(event) => setTicketCode(event.target.value)} required /></label>
-        {scanning ? (
-          <>
-            <video ref={video} aria-label="QR camera preview" muted playsInline width="320" />
-            <button type="button" onClick={() => setScanning(false)}>Stop camera</button>
-          </>
-        ) : <button type="button" disabled={busy} onClick={startCamera}>Scan QR code</button>}
-        {cameraMessage && <p role="status">{cameraMessage}</p>}
-        <button className="button" type="submit" disabled={busy || scanning}>
-          {busy ? "Checking ticket…" : "Check ticket"}
-        </button>
+        <div className="check-in-panel">
+          {events?.length === 0 ? (
+            <>
+              <label>Event ID<input name="eventId" type="number" min="1" step="1" required
+                aria-describedby="event-help" /></label>
+              <p id="event-help">The event list is unavailable. Ask the event operator for the event ID.</p>
+            </>
+          ) : (
+            <label>Event
+              <select name="eventId" defaultValue="" required disabled={!events}>
+                <option value="" disabled>{events ? "Select the ticket’s event" : "Loading events…"}</option>
+                {events?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+          )}
+          <label>Staff credential<input name="staffToken" type="password" autoComplete="off" required
+            aria-describedby="staff-credential-help" /></label>
+          <p id="staff-credential-help">Enter the credential provided by the event operator. For local rehearsal, use the test credential shown in PowerShell.</p>
+          <label>Ticket code<input name="ticketCode" type="text" value={ticketCode}
+            onChange={(event) => setTicketCode(event.target.value)} required /></label>
+          <button className="button" type="submit" disabled={busy || scanning || !events}>
+            {busy ? "Checking ticket…" : "Check ticket"}
+          </button>
+          {result && <p role="status">{result}</p>}
+        </div>
+        <section className="check-in-panel" aria-labelledby="qr-scanner">
+          <h2 id="qr-scanner">QR scanner</h2>
+          <p>Show the ticket’s QR code to the camera, or enter the printed code in the form.</p>
+          {scanning ? (
+            <>
+              <video ref={video} aria-label="QR camera preview" muted playsInline />
+              <button className="button button--quiet" type="button" onClick={() => setScanning(false)}>Stop camera</button>
+            </>
+          ) : <button className="button button--quiet" type="button" disabled={busy} onClick={startCamera}>Scan QR code</button>}
+          {cameraMessage && <p role="status">{cameraMessage}</p>}
+        </section>
       </form>
-      {result && <p role="status">{result}</p>}
     </main>
   );
 }

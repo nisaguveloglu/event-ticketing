@@ -145,6 +145,8 @@ def test_order_pdf_and_email_are_owner_only_and_email_reaches_worker(client, gue
     pdf_url = f"{order_url}/tickets.pdf"
     email_url = f"{order_url}/email-deliveries"
     recipient = {"email": "buyer@example.test"}
+    # Önce TestClient'ın sakladığı oturum çerezini temizle.
+    client.cookies.clear()
     assert client.get(pdf_url).status_code == 401
     assert client.post("/guest-sessions", headers=ORIGIN).status_code == 201
     stranger = {**ORIGIN, "Cookie": f"et_session={client.cookies['et_session']}"}
@@ -243,3 +245,65 @@ def test_expired_hold_cannot_be_sold_during_cleanup_and_rebooking(client, guest,
     inventory = db_session.query(EventSeat).filter_by(current_reservation_id=replacement["id"]).all()
     assert {seat.seat_id for seat in inventory} == {2, 3}
     assert all(seat.status.value == "LOCKED" for seat in inventory)
+
+def test_email_delivery_status_endpoint(client, guest, db_session):
+    from app.models.email_delivery import EmailDelivery
+
+    held = reserve(client, guest)
+
+    purchase = client.post(
+        f"{RESERVATIONS}/{held['id']}/purchase",
+        headers={**guest, "Idempotency-Key": "email-status-test"},
+    )
+
+    assert purchase.status_code == 201
+    order_id = purchase.json()["id"]
+    url = f"/orders/{order_id}/email-deliveries"
+
+    # İlk başta gönderim kaydı yok.
+    response = client.get(url, headers=guest)
+    assert response.status_code == 200
+    assert response.json() == {"items": []}
+
+    # Başka kullanıcı siparişin durumlarını göremez.
+    assert client.post("/guest-sessions", headers=ORIGIN).status_code == 201
+    stranger = {
+        **ORIGIN,
+        "Cookie": f"et_session={client.cookies['et_session']}",
+    }
+    assert client.get(url, headers=stranger).status_code == 404
+
+    # Üç farklı gönderim durumunu test veritabanına ekle.
+    future = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    for status, attempts in [
+        ("PENDING", 0),
+        ("SENT", 1),
+        ("FAILED", 3),
+    ]:
+        db_session.add(
+            EmailDelivery(
+                order_id=order_id,
+                recipient="test@example.com",
+                status=status,
+                attempts=attempts,
+                next_attempt_at=future if status == "PENDING" else None,
+                last_error="SMTP password=secret" if status == "FAILED" else None,
+            )
+        )
+
+    db_session.commit()
+
+    response = client.get(url, headers=guest)
+
+    assert response.status_code == 200
+    items = response.json()["items"]
+
+    assert [item["status"] for item in items] == [
+        "PENDING", "SENT", "FAILED"
+    ]
+
+    assert [item["attempts"] for item in items] == [0, 1, 3]
+    assert items[2]["last_error"] == "Email delivery failed"
+
+    print("Email delivery status endpoint tests passed")

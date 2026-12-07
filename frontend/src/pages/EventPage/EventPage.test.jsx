@@ -11,6 +11,7 @@ vi.mock("../../services/ticketApi", () => ({
   getTicket: vi.fn(),
   orderPdfUrl: (id) => `/orders/${id}/tickets.pdf`,
   requestOrderEmail: vi.fn(),
+  getOrderEmailDeliveries: vi.fn(),
   getTicketQrUrl: (code) => `/tickets/${code}/qr`,
 }));
 
@@ -57,7 +58,7 @@ it("creates and updates a reservation, then retries checkout with the same key",
     .mockResolvedValueOnce({ id: 9, tickets: [{ ticket_code: ticket.ticket_code }] });
   getTicket.mockRejectedValueOnce(Object.assign(new Error("Ticket not found"), { status: 404 }))
     .mockResolvedValue(ticket);
-  requestOrderEmail.mockResolvedValue({ status: "PENDING" });
+  requestOrderEmail.mockResolvedValue({ delivery_id: 5, status: "PENDING" });
   connectSeatSocket.mockReturnValue(() => {});
 
   render(<EventPage />);

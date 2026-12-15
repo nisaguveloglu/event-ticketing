@@ -7,13 +7,16 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
+    "jsqr": "1.4.0",
     "react": "latest",
     "react-dom": "latest"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@testing-library/jest-dom": "latest",
     "@testing-library/react": "latest",
     "@vitejs/plugin-react": "latest",

@@ -17,3 +17,7 @@ export function requestOrderEmail(orderId, email) {
     body: JSON.stringify({ email }),
   });
 }
+
+export function getOrderEmailDeliveries(orderId, signal) {
+  return request(`${API_BASE_URL}/orders/${orderId}/email-deliveries`, { signal, cache: "no-store" });
+}

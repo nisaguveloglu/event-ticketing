@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => {
         "/guest-sessions": backendTarget,
         "/tickets": backendTarget,
         "/orders": backendTarget,
+        "/check-ins": backendTarget,
         "/ws": {
           target: webSocketTarget,
           ws: true,
@@ -24,6 +25,7 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/test/setup.js",
+      include: ["src/**/*.{test,spec}.{js,jsx}"],
     },
   };
 });

@@ -10,7 +10,10 @@ export default function StatusLegend() {
     <ul className="legend" aria-label="Seat status legend">
       {ITEMS.map(([status, label]) => (
         <li key={status}>
-          <span className={`legend__swatch legend__swatch--${status.toLowerCase()}`} />
+          <span
+            className={`legend__swatch legend__swatch--${status.toLowerCase()}`}
+            aria-hidden="true"
+          />
           {label}
         </li>
       ))}

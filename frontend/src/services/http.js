@@ -5,7 +5,7 @@ async function parseResponse(response) {
     : await response.text();
 
   if (!response.ok) {
-    const detail = body?.detail;
+    const detail = body?.detail ?? body?.error?.message;
     const message = Array.isArray(detail)
       ? detail.map(({ msg }) => msg).join(" ")
       : detail || "The request could not be completed.";

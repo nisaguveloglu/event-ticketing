@@ -60,24 +60,76 @@ export default function OrderDelivery({ orderId }) {
     }
   }
 
+  const feedbackTone =
+    status === "SENT"
+      ? "order-delivery__feedback--sent"
+      : status === "FAILED"
+        ? "order-delivery__feedback--failed"
+        : "order-delivery__feedback--pending";
+
   return (
     <section className="order-delivery" aria-label="Ticket delivery">
-      <a href={orderPdfUrl(orderId)} download>Download ticket PDF</a>
-      <form onSubmit={submit}>
-        <label htmlFor="ticket-email">Email address</label>
-        <input id="ticket-email" type="email" value={email} required maxLength={255}
-          onChange={(event) => setEmail(event.target.value)} />
-        <button className="button" type="submit" disabled={sending}>Email tickets</button>
-      </form>
-      {delivery && <p role="status">{statusMessages[status] ?? "Email delivery status is unknown."}</p>}
-      {message && <p role="alert">{message}</p>}
+      <div className="order-delivery__grid">
+        <div className="order-delivery__pdf">
+          <span className="order-delivery__label" aria-hidden="true">Ticket PDF</span>
+          <a className="button" href={orderPdfUrl(orderId)} download>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 2.5v7.5m0 0L5.25 7.25M8 10l2.75-2.75M2.75 11.75v1a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            Download ticket PDF
+          </a>
+        </div>
+
+        <form className="order-delivery__form" onSubmit={submit}>
+          <label className="order-delivery__label" htmlFor="ticket-email">Email address</label>
+          <div className="email-group">
+            <input
+              id="ticket-email"
+              type="email"
+              placeholder="name@example.com"
+              value={email}
+              required
+              maxLength={255}
+              onChange={(event) => setEmail(event.target.value)}
+            />
+            <button className="button button--elevated" type="submit" disabled={sending}>
+              {sending ? "Sending..." : "Email tickets"}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {delivery && (
+        <div className={`order-delivery__feedback ${feedbackTone}`}>
+          <p role="status">{statusMessages[status] ?? "Email delivery status is unknown."}</p>
+        </div>
+      )}
+
+      {message && (
+        <div className="order-delivery__feedback order-delivery__feedback--failed">
+          <p role="alert">{message}</p>
+        </div>
+      )}
+
       {statusError && (
-        <div>
+        <div className="order-delivery__feedback order-delivery__feedback--pending">
           <p role="status">Email status could not be checked.</p>
-          <button className="button button--quiet" type="button" onClick={() => {
-            setStatusError(false);
-            setRetry((attempt) => attempt + 1);
-          }}>Retry status check</button>
+          <button
+            className="button button--quiet"
+            type="button"
+            onClick={() => {
+              setStatusError(false);
+              setRetry((attempt) => attempt + 1);
+            }}
+          >
+            Retry status check
+          </button>
         </div>
       )}
     </section>
